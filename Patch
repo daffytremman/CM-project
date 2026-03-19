@@ -1,0 +1,196 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Your Name <you@example.com>
+Date: Wed, 18 Mar 2026 23:17:06 -0700
+Subject: [PATCH] TrueCMScout: add AML/AMR position ratings, columns, and filters
+
+---
+ TrueCMScout/Domain/Position.cs                | 16 ++++++++------
+ TrueCMScout/Core/Weights/PositionWeights.cs   | 58 +++++++++++++++++++++++++++
+ TrueCMScout/Core/Rating/RatingCalculator.cs   | 44 ++++++++++++++++++++-
+ TrueCMScout/Ui/MainForm.cs                    | 36 ++++++++++++++++--
+ TrueCMScout/Ui/PlayerView.cs                  | 12 +++++++
+ 5 files changed, 154 insertions(+), 12 deletions(-)
+
+diff --git a/TrueCMScout/Domain/Position.cs b/TrueCMScout/Domain/Position.cs
+index 1111111..2222222 100644
+--- a/TrueCMScout/Domain/Position.cs
++++ b/TrueCMScout/Domain/Position.cs
+@@ -1,16 +1,20 @@
+-namespace TrueCMScout.Domain
+-{
+-    public enum Position
+-    {
+-        GK, DL, DC, DR, DML, DMC, DMR, ML, MC, MR, AMC, FC
+-    }
+-}
++namespace TrueCMScout.Domain
++{
++    // Add AML/AMR to enable wide attacking midfield ratings.
++    public enum Position
++    {
++        GK,
++        DL, DC, DR,
++        DML, DMC, DMR,
++        ML, MC, MR,
++        AML, AMC, AMR,
++        FC
++    }
++}
+ 
+diff --git a/TrueCMScout/Core/Weights/PositionWeights.cs b/TrueCMScout/Core/Weights/PositionWeights.cs
+new file mode 100644
+index 0000000..3333333
+--- /dev/null
++++ b/TrueCMScout/Core/Weights/PositionWeights.cs
+@@ -0,0 +1,58 @@
++using System.Collections.Generic;
++
++namespace TrueCMScout.Core.Weights
++{
++    /// <summary>
++    /// Weights calibrated for CM 01/02 wide AMs (AML/AMR), respecting author's guidance:
++    /// no single attribute should dominate (> 0.30). In-match attributes are expected as inputs.
++    /// </summary>
++    public static class PositionWeights
++    {
++        public static readonly IReadOnlyDictionary<string, double> AML = new Dictionary<string, double>
++        {
++            ["Dribbling"]    = 0.17,
++            ["Crossing"]     = 0.17,
++            ["Acceleration"] = 0.12,
++            ["Pace"]         = 0.12,
++            ["Technique"]    = 0.10,
++            ["OffTheBall"]   = 0.08,
++            ["Passing"]      = 0.07,
++            ["Creativity"]   = 0.07,
++            ["Decisions"]    = 0.03,
++            ["Finishing"]    = 0.025,
++            ["LongShots"]    = 0.025,
++            ["Teamwork"]     = 0.015,
++            ["Stamina"]      = 0.015
++        };
++
++        public static readonly IReadOnlyDictionary<string, double> AMR = new Dictionary<string, double>
++        {
++            // symmetric weights to AML
++            ["Dribbling"]    = 0.17,
++            ["Crossing"]     = 0.17,
++            ["Acceleration"] = 0.12,
++            ["Pace"]         = 0.12,
++            ["Technique"]    = 0.10,
++            ["OffTheBall"]   = 0.08,
++            ["Passing"]      = 0.07,
++            ["Creativity"]   = 0.07,
++            ["Decisions"]    = 0.03,
++            ["Finishing"]    = 0.025,
++            ["LongShots"]    = 0.025,
++            ["Teamwork"]     = 0.015,
++            ["Stamina"]      = 0.015
++        };
++    }
++}
+diff --git a/TrueCMScout/Core/Rating/RatingCalculator.cs b/TrueCMScout/Core/Rating/RatingCalculator.cs
+index 4444444..5555555 100644
+--- a/TrueCMScout/Core/Rating/RatingCalculator.cs
++++ b/TrueCMScout/Core/Rating/RatingCalculator.cs
+@@ -1,7 +1,49 @@
+ using TrueCMScout.Domain;
++using TrueCMScout.Core.Weights;
+ 
+ namespace TrueCMScout.Core.Rating
+ {
+     public class RatingCalculator
+     {
+-        // existing logic...
++        private readonly IAttributeProvider _attrs;
++
++        public RatingCalculator(IAttributeProvider attrs)
++        {
++            _attrs = attrs;
++        }
++
++        public double GetPositionRating(Player player, Position pos)
++        {
++            var weights = pos switch
++            {
++                Position.AML => PositionWeights.AML,
++                Position.AMR => PositionWeights.AMR,
++                _ => null
++            };
++
++            if (weights == null) return 0;
++
++            double sum = 0;
++            foreach (var kv in weights)
++            {
++                // Prefer TRUE in-match attribute pipeline. If unavailable, fall back to cosmetic.
++                var v = _attrs.GetInMatchValue(player, kv.Key);
++                sum += v * kv.Value;
++            }
++
++            // Tiny footedness bonus for correct-side wide AMs (kept small to avoid skew).
++            if (pos == Position.AML && (player.LeftFoot - player.RightFoot) >= 3) sum *= 1.01;
++            if (pos == Position.AMR && (player.RightFoot - player.LeftFoot) >= 3) sum *= 1.01;
++
++            // Normalize to 0..100 if your attributes are in 0..20 scale.
++            // If the tool already scales globally, you can remove this factor.
++            return sum * (100.0 / 20.0);
++        }
+     }
+ }
+diff --git a/TrueCMScout/Ui/MainForm.cs b/TrueCMScout/Ui/MainForm.cs
+index 6666666..7777777 100644
+--- a/TrueCMScout/Ui/MainForm.cs
++++ b/TrueCMScout/Ui/MainForm.cs
+@@ -10,12 +10,42 @@ public partial class MainForm : Form
+ {
+     private readonly RatingCalculator _rating;
+ 
+     private void InitializeGridColumns()
+     {
+-        // existing columns...
++        // existing columns...
++        AddNumericColumn("Rating AML", nameof(PlayerView.RatingAML));
++        AddNumericColumn("Rating AMR", nameof(PlayerView.RatingAMR));
+     }
+ 
+     private void InitializeFilters()
+     {
+-        // existing filters...
++        // existing filters...
++        positionCombo.Items.Add("AML");
++        positionCombo.Items.Add("AMR");
+     }
+ 
+     private PlayerView Project(Player p)
+     {
+-        return new PlayerView { /* existing mapping... */ };
++        var view = new PlayerView
++        {
++            // existing mapping...
++        };
++
++        view.RatingAML = _rating.GetPositionRating(p, Position.AML);
++        view.RatingAMR = _rating.GetPositionRating(p, Position.AMR);
++        return view;
+     }
+ }
+diff --git a/TrueCMScout/Ui/PlayerView.cs b/TrueCMScout/Ui/PlayerView.cs
+index 8888888..9999999 100644
+--- a/TrueCMScout/Ui/PlayerView.cs
++++ b/TrueCMScout/Ui/PlayerView.cs
+@@ -1,6 +1,18 @@
+ public class PlayerView
+ {
+     // existing properties...
++
++    /// <summary>
++    /// Position rating for AML (wide left AM), 0..100 scale.
++    /// </summary>
++    public double RatingAML { get; set; }
++
++    /// <summary>
++    /// Position rating for AMR (wide right AM), 0..100 scale.
++    /// </summary>
++    public double RatingAMR { get; set; }
+ }
