@@ -1,0 +1,6 @@
+
+cd /path/to/CM0102
+git checkout -b feature/aml-amr-ranking
+git apply add-aml-amr.patch
+git add -A
+git commit -m "TrueCMScout: add AML/AMR position ratings, columns & filters"
